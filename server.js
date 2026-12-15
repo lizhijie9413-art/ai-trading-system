@@ -4733,8 +4733,7 @@ io.on("connection", (socket) => {
       imageUrl:
       data.imageUrl || "",
 
-      time:
-     new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", second: "2-digit", hour12: true })
+      time: new Date().toISOString()
     });
 
     /* 广播用户消息 */
@@ -4759,7 +4758,8 @@ io.on("connection", (socket) => {
 
       serviceId: savedMessage.serviceId,
 
-      time: savedMessage.time
+      time: savedMessage.time,
+      createdAt: savedMessage.createdAt
 
     };
 
@@ -4811,9 +4811,7 @@ io.on("connection", (socket) => {
 
           imageUrl: "",
 
-          time:
-          data.time ||
-          new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", second: "2-digit", hour12: true })
+          time: new Date().toISOString()
         });
 
         /* 广播AI回复 */
@@ -4838,7 +4836,8 @@ io.on("connection", (socket) => {
 
           serviceId: savedAIMessage.serviceId,
 
-          time: savedAIMessage.time
+          time: savedAIMessage.time,
+          createdAt: savedAIMessage.createdAt
 
         });
 

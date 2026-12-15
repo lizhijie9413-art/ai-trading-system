@@ -255,7 +255,20 @@ function getAdminAuthHeaders(){
     return { "admin-token": ADMIN_TOKEN };
 }
 
+function formatChatTimestamp(value){
+    if(!value) return "";
+    const date = new Date(value);
+    if(Number.isNaN(date.getTime())) return "";
+    return new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Bangkok",
+        year: "numeric", month: "2-digit", day: "2-digit",
+        hour: "2-digit", minute: "2-digit", second: "2-digit",
+        hourCycle: "h23", timeZoneName: "short"
+    }).format(date);
+}
+
 function normalizeChatMessage(item){
+    const timestamp = item.createdAt || item.timestamp;
     return {
         id: item.id || item._id || "",
         user: item.user || "",
@@ -266,7 +279,8 @@ function normalizeChatMessage(item){
         type: item.type || "text",
         message: item.message || "",
         imageUrl: item.imageUrl || "",
-        time: item.time || "Now"
+        createdAt: timestamp || "",
+        time: formatChatTimestamp(timestamp) || item.time || "Now"
     };
 }
 
