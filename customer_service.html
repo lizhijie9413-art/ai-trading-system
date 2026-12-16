@@ -260,7 +260,7 @@ function formatChatTimestamp(value){
     const date = new Date(value);
     if(Number.isNaN(date.getTime())) return "";
     return new Intl.DateTimeFormat("en-GB", {
-        timeZone: "Asia/Bangkok",
+        timeZone: "America/New_York",
         year: "numeric", month: "2-digit", day: "2-digit",
         hour: "2-digit", minute: "2-digit", second: "2-digit",
         hourCycle: "h23", timeZoneName: "short"
@@ -453,11 +453,26 @@ async function loadUsers(){
         const res = await fetch(`${API_BASE}/api/users`, {
             headers: { "admin-token": ADMIN_TOKEN }
         });
-        const result = await res.json();
+        const responseText = await res.text();
+        let result;
+        try {
+            result = JSON.parse(responseText);
+        } catch (parseError) {
+            throw new Error(`Backend returned an invalid response (HTTP ${res.status}). Check the Render service.`);
+        }
 
         if(!res.ok || result.success === false){
-            const message = result.message || "Admin token expired or users API failed";
+            const message = res.status === 401 || res.status === 403
+                ? "Admin login expired. Please sign in again."
+                : (result.message || `Could not load users (HTTP ${res.status}).`);
             userList.innerHTML = "<div style='padding:20px;color:#f87171'>" + escapeHtml(message) + "</div>";
+            if(res.status === 401 || res.status === 403){
+                const loginLink = document.createElement("a");
+                loginLink.href = "admin_login.html";
+                loginLink.textContent = "Open admin login";
+                loginLink.style.cssText = "display:inline-block;margin:0 20px 18px;color:#c084fc";
+                userList.appendChild(loginLink);
+            }
             return;
         }
 
@@ -473,7 +488,10 @@ async function loadUsers(){
 
     }catch(err){
         console.log(err);
-        userList.innerHTML = "<div style='padding:20px;color:#f87171'>Users failed to load. Please refresh or login again.</div>";
+        const message = err.name === "TypeError"
+            ? "Cannot reach the backend. Check the Render service, network, and CORS settings."
+            : (err.message || "Could not load users.");
+        userList.innerHTML = "<div style='padding:20px;color:#f87171'>" + escapeHtml(message) + "</div>";
     }
 }
 
