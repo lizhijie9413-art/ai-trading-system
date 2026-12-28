@@ -625,8 +625,9 @@ async function loadTokenYieldSummary(){
   const activeOrders = orders.filter(order => order.status !== "Completed");
   const source = activeOrders.length ? activeOrders : orders;
   const principal = source.reduce((sum, order) => sum + safeNumber(order.amount || 0), 0);
-  const profit = source.reduce((sum, order) => sum + safeNumber(order.profit || 0), 0);
+  const profit = source.reduce((sum, order) => sum + safeNumber(order.accruedProfit ?? order.profit ?? 0), 0);
   const today = source.reduce((sum, order) => {
+    if(order.variableYield) return sum + safeNumber(order.todayProfit || 0);
     const days = Math.max(1, safeNumber(order.days || 0));
     return sum + (safeNumber(order.profit || 0) / days);
   }, 0);
@@ -713,5 +714,6 @@ setInterval(() => {
   loadAssistantOrders();
 }, 30000);
 </script>
+<script src="user_notify.js"></script>
 </body>
 </html>

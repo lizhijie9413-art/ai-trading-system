@@ -363,34 +363,35 @@ body::before{
 <div class="plan-card">
     <div class="plan-main">
         <div class="period"><strong>10</strong><span>Days</span></div>
-        <div class="plan-info"><h3>Starter Yield</h3><p>Projected AI Yield</p><div class="yield">7%</div><div class="min">Minimum Amount: $10,000</div></div>
+        <div class="plan-info"><h3>Starter Yield</h3><p>Variable yield range</p><div class="yield">3–7%</div><div class="min">Minimum Amount: $10,000</div></div>
     </div>
-    <div class="plan-bottom"><div class="earning">Est. Earnings<strong>$700</strong></div><button class="select-btn" onclick="openPlan('Starter Yield',10000,7,'10 Days',10)">Select Plan</button></div>
+    <div class="plan-bottom"><div class="earning">Current rate<strong data-weekly-plan="Starter Yield">Loading…</strong></div><button class="select-btn" onclick="openPlan('Starter Yield',10000,7,'10 Days',10)">Select Plan</button></div>
 </div>
 
 <div class="plan-card">
     <div class="plan-main">
         <div class="period"><strong>15</strong><span>Days</span></div>
-        <div class="plan-info"><h3>Advanced Yield</h3><p>Projected AI Yield</p><div class="yield">10%</div><div class="min">Minimum Amount: $20,000</div></div>
+        <div class="plan-info"><h3>Advanced Yield</h3><p>Variable yield range</p><div class="yield">4–10%</div><div class="min">Minimum Amount: $20,000</div></div>
     </div>
-    <div class="plan-bottom"><div class="earning">Est. Earnings<strong>$2,000</strong></div><button class="select-btn" onclick="openPlan('Advanced Yield',20000,10,'15 Days',15)">Select Plan</button></div>
+    <div class="plan-bottom"><div class="earning">Current rate<strong data-weekly-plan="Advanced Yield">Loading…</strong></div><button class="select-btn" onclick="openPlan('Advanced Yield',20000,10,'15 Days',15)">Select Plan</button></div>
 </div>
 
 <div class="plan-card">
     <div class="plan-main">
         <div class="period"><strong>30</strong><span>Days</span></div>
-        <div class="plan-info"><h3>Pro Yield</h3><p>Projected AI Yield</p><div class="yield">15%</div><div class="min">Minimum Amount: $50,000</div></div>
+        <div class="plan-info"><h3>Pro Yield</h3><p>Variable yield range</p><div class="yield">6–15%</div><div class="min">Minimum Amount: $50,000</div></div>
     </div>
-    <div class="plan-bottom"><div class="earning">Est. Earnings<strong>$7,500</strong></div><button class="select-btn" onclick="openPlan('Pro Yield',50000,15,'30 Days',30)">Select Plan</button></div>
+    <div class="plan-bottom"><div class="earning">Current rate<strong data-weekly-plan="Pro Yield">Loading…</strong></div><button class="select-btn" onclick="openPlan('Pro Yield',50000,15,'30 Days',30)">Select Plan</button></div>
 </div>
 
 <div class="plan-card">
     <div class="plan-main">
         <div class="period"><strong>3</strong><span>Months</span></div>
-        <div class="plan-info"><h3>Institutional Yield</h3><p>Projected AI Yield</p><div class="yield">20%</div><div class="min">Minimum Amount: $100,000</div></div>
+        <div class="plan-info"><h3>Institutional Yield</h3><p>Variable yield range</p><div class="yield">10–20%</div><div class="min">Minimum Amount: $100,000</div></div>
     </div>
-    <div class="plan-bottom"><div class="earning">Est. Earnings<strong>$20,000</strong></div><button class="select-btn" onclick="openPlan('Institutional Yield',100000,20,'3 Months',90)">Select Plan</button></div>
+    <div class="plan-bottom"><div class="earning">Current rate<strong data-weekly-plan="Institutional Yield">Loading…</strong></div><button class="select-btn" onclick="openPlan('Institutional Yield',100000,20,'3 Months',90)">Select Plan</button></div>
 </div>
+<p id="yieldUpdateInfo">Simulated rates change every Monday at 00:00 New York time. Returns are variable and are not guaranteed.</p>
 
 <div class="bottom-nav">
     <a class="nav-item" href="index.html"><i class="fa-solid fa-house"></i>Home</a>
@@ -409,7 +410,7 @@ body::before{
         <div class="modal-box"><span>Minimum Amount</span><strong id="modalMinAmount">$10,000</strong></div>
         <label class="amount-label">Enter Amount</label>
         <input id="planAmount" class="amount-input" type="number" placeholder="Enter amount">
-        <div class="estimate-box"><span>Projected Earnings</span><strong id="estimateValue">$0</strong></div>
+        <div class="estimate-box"><span>Illustrative full-term earnings at this week's rate</span><strong id="estimateValue">$0</strong></div>
         <div class="modal-box"><span>Your Available Balance</span><strong id="userBalance">Loading...</strong></div>
         <button class="confirm-btn" id="confirmBtn" onclick="confirmPlan()">Confirm Plan</button>
     </div>
@@ -431,6 +432,26 @@ body::before{
 <script>
 let currentPlan = {};
 let userBalance = 0;
+let weeklyPlans = {};
+
+async function loadWeeklyPlans(){
+    try {
+        const response = await fetch(`${API_BASE}/api/token-yield/plans`);
+        const data = await response.json();
+        if(!response.ok || !data.success) throw new Error("Rates unavailable");
+        weeklyPlans = Object.fromEntries(data.plans.map(plan => [plan.planName, plan]));
+        document.querySelectorAll("[data-weekly-plan]").forEach(el => {
+            const plan = weeklyPlans[el.dataset.weeklyPlan];
+            el.textContent = plan ? plan.rate.toFixed(2) + "%" : "Unavailable";
+        });
+        const next = new Intl.DateTimeFormat("en-US", { timeZone: data.timeZone, dateStyle:"medium", timeStyle:"short" }).format(new Date(data.nextUpdate));
+        document.getElementById("yieldUpdateInfo").textContent = `Next update: ${next} New York time. Rates are simulated and not guaranteed.`;
+    } catch(error) {
+        document.querySelectorAll("[data-weekly-plan]").forEach(el => { el.textContent = "Unavailable"; });
+    }
+}
+loadWeeklyPlans();
+setInterval(loadWeeklyPlans, 60000);
 
 // ==================== 显示提示 ====================
 function showToast(message, type){
@@ -467,10 +488,13 @@ async function openPlan(planName, minAmount, rate, period, days){
     
     await loadUserBalance();
     
+    const weekly = weeklyPlans[planName];
+    if(!weekly){ showToast("Yield rates are unavailable. Please try again.", "error"); return; }
+    rate = weekly.rate;
     currentPlan = { planName, minAmount, rate, period, days };
     
     document.getElementById("modalPlanName").innerText = planName;
-    document.getElementById("modalPlanInfo").innerText = period + " · " + rate + "% Projected AI Yield";
+    document.getElementById("modalPlanInfo").innerText = period + " · " + rate.toFixed(2) + "% this week (variable)";
     document.getElementById("modalMinAmount").innerText = "$" + minAmount.toLocaleString();
     document.getElementById("planAmount").value = "";
     document.getElementById("estimateValue").innerText = "$0";
@@ -530,12 +554,11 @@ async function confirmPlan(){
             body: JSON.stringify({
                 planName: currentPlan.planName,
                 amount: amount,
-                days: currentPlan.days,
-                rate: currentPlan.rate
+                days: currentPlan.days
             })
         });
         
-        if(result.success){
+        if(result.success && result.data && result.data.success){
             closePlan();
             showToast("AI Yield Activated Successfully!", "success");
             // 刷新余额显示
@@ -552,5 +575,6 @@ async function confirmPlan(){
     }
 }
 </script>
+<script src="user_notify.js"></script>
 </body>
 </html>

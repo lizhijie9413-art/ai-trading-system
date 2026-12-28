@@ -45,13 +45,17 @@ const passwordResetMailer = SMTP_HOST && SMTP_USER && SMTP_PASS && SMTP_FROM
   : null;
 const PASSWORD_RESET_BASE_URL = (process.env.PASSWORD_RESET_BASE_URL || "https://www.quantai.fyi")
   .replace(/\/+$/, "");
-const allowedOrigins = (process.env.CORS_ORIGIN || "")
+const allowedOrigins = new Set([
+  ...(process.env.CORS_ORIGIN || "")
   .split(",")
   .map(origin => origin.trim())
-  .filter(Boolean);
+  .filter(Boolean),
+  "https://www.quantai.fyi",
+  "https://quantai.fyi"
+]);
 const corsOptions = {
   origin(origin, callback) {
-    if (!origin || allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+    if (!origin || allowedOrigins.has(origin)) {
       return callback(null, true);
     }
     callback(new Error("Not allowed by CORS"));
@@ -1383,26 +1387,31 @@ app.get("/", (req, res) => {
 
 /* 用户 */
 app.get("/api/users", verifyAdmin, async (req, res) => {
-  const users = await User.find();
-  const persistedStats = calculateFinanceStats(users);
-  res.json({
-    success: true,
-    data: users.map(user => {
-      const obj = typeof user.toObject === "function" ? user.toObject() : { ...user };
-      obj.status = normalizeAccountStatus(obj.status);
-      obj.defaultTradeResultMode = normalizeTradeResultMode(obj.defaultTradeResultMode);
-      obj.loginApprovalPending = Boolean(obj.loginSecurity?.pendingSignature);
-      obj.pendingLoginIp = obj.loginSecurity?.pendingIp || "";
-      obj.pendingLoginIpZone = obj.loginSecurity?.pendingIpZone || "";
-      obj.pendingLoginAt = obj.loginSecurity?.pendingAt || null;
-      const activeSessions = getActiveLoginSessions(obj);
-      obj.activeLoginCount = activeSessions.length;
-      obj.activeLoginZones = [...new Set(activeSessions.map(session => session.ipZone || session.ip || "").filter(Boolean))];
-      obj.multiLogin = obj.activeLoginZones.length > 1 || activeSessions.length > 1;
-      return obj;
-    }),
-    stats: mergeRuntimeAndPersistedStats(persistedStats)
-  });
+  try {
+    const users = await User.find();
+    const persistedStats = calculateFinanceStats(users);
+    res.json({
+      success: true,
+      data: users.map(user => {
+        const obj = typeof user.toObject === "function" ? user.toObject() : { ...user };
+        obj.status = normalizeAccountStatus(obj.status);
+        obj.defaultTradeResultMode = normalizeTradeResultMode(obj.defaultTradeResultMode);
+        obj.loginApprovalPending = Boolean(obj.loginSecurity?.pendingSignature);
+        obj.pendingLoginIp = obj.loginSecurity?.pendingIp || "";
+        obj.pendingLoginIpZone = obj.loginSecurity?.pendingIpZone || "";
+        obj.pendingLoginAt = obj.loginSecurity?.pendingAt || null;
+        const activeSessions = getActiveLoginSessions(obj);
+        obj.activeLoginCount = activeSessions.length;
+        obj.activeLoginZones = [...new Set(activeSessions.map(session => session.ipZone || session.ip || "").filter(Boolean))];
+        obj.multiLogin = obj.activeLoginZones.length > 1 || activeSessions.length > 1;
+        return obj;
+      }),
+      stats: mergeRuntimeAndPersistedStats(persistedStats)
+    });
+  } catch (error) {
+    console.error("Load users API error:", error);
+    res.status(500).json({ success: false, message: "Failed to load users. Check the database connection and server logs." });
+  }
 });
 
 app.post("/api/users", verifyAdmin, async (req, res) => {
@@ -2024,6 +2033,8 @@ const TokenYieldOrder = mongoose.model("TokenYieldOrder", new mongoose.Schema({
 
   rate: Number,
 
+  variableYield: Boolean,
+
   profit: Number,
 
   status: String,
@@ -2038,6 +2049,61 @@ const TokenYieldOrder = mongoose.model("TokenYieldOrder", new mongoose.Schema({
   }
 
 }));
+
+// Rates describe the projected return over the full term. Each weekly rate
+// applies only to the time the order spends in that week.
+const TOKEN_YIELD_TIME_ZONE = "America/New_York";
+const TOKEN_YIELD_PLANS = {
+  "Starter Yield": { days: 10, minAmount: 10000, minRate: 3, maxRate: 7 },
+  "Advanced Yield": { days: 15, minAmount: 20000, minRate: 4, maxRate: 10 },
+  "Pro Yield": { days: 30, minAmount: 50000, minRate: 6, maxRate: 15 },
+  "Institutional Yield": { days: 90, minAmount: 100000, minRate: 10, maxRate: 20 }
+};
+
+function getTokenYieldWeek(date) {
+  const parts = getDatePartsInTimeZone(TOKEN_YIELD_TIME_ZONE, date);
+  const calendar = new Date(Date.UTC(parts.year, parts.month - 1, parts.day));
+  calendar.setUTCDate(calendar.getUTCDate() - (calendar.getUTCDay() + 6) % 7);
+  const start = getZonedMidnightUtc(TOKEN_YIELD_TIME_ZONE, calendar.getUTCFullYear(), calendar.getUTCMonth() + 1, calendar.getUTCDate());
+  const next = new Date(calendar);
+  next.setUTCDate(next.getUTCDate() + 7);
+  const end = getZonedMidnightUtc(TOKEN_YIELD_TIME_ZONE, next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate());
+  return { key: calendar.toISOString().slice(0, 10), start, end };
+}
+
+function getTokenYieldWeeklyRate(planName, date = new Date()) {
+  const plan = TOKEN_YIELD_PLANS[planName];
+  if (!plan) return 0;
+  const week = getTokenYieldWeek(date);
+  const hash = crypto.createHash("sha256").update(`token-yield:${planName}:${week.key}`).digest();
+  const fraction = hash.readUInt32BE(0) / 0xffffffff;
+  return Math.round((plan.minRate + fraction * (plan.maxRate - plan.minRate)) * 100) / 100;
+}
+
+function calculateTokenYield(order, until = new Date()) {
+  const plan = TOKEN_YIELD_PLANS[order.planName];
+  const start = new Date(order.startTime || order.createdAt).getTime();
+  const end = new Date(order.endTime).getTime();
+  const amount = Number(order.amount || 0);
+  if (!plan || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
+    return { rate: Number(order.rate || 0), profit: Number(order.profit || 0), accruedProfit: Number(order.profit || 0) };
+  }
+  const cutoff = Math.min(end, Math.max(start, new Date(until).getTime()));
+  const variableFrom = start;
+  let cursor = start, accrued = 0;
+  while (cursor < cutoff) {
+    const week = getTokenYieldWeek(new Date(cursor));
+    const segmentEnd = Math.min(cutoff, week.end.getTime(), cursor < variableFrom ? variableFrom : Infinity);
+    if (segmentEnd <= cursor) break;
+    const rate = cursor < variableFrom ? Number(order.rate || 0) : getTokenYieldWeeklyRate(order.planName, new Date(cursor));
+    accrued += rate * (segmentEnd - cursor);
+    cursor = segmentEnd;
+  }
+  const rate = cutoff >= end ? accrued / (end - start) :
+    (cutoff < variableFrom ? Number(order.rate || 0) : getTokenYieldWeeklyRate(order.planName, new Date(cutoff)));
+  const profit = Math.round(amount * accrued / (end - start)) / 100;
+  return { rate: Math.round(rate * 100) / 100, profit, accruedProfit: profit };
+}
 
 const PerpetualContractOrder = mongoose.model("PerpetualContractOrder", new mongoose.Schema({
   userId: String,
@@ -3854,22 +3920,32 @@ app.get("/api/token-yield/orders", authenticateUser, async (req, res) => {
 
     res.json({
       success: true,
-      data: orders.map(order => ({
+      data: orders.map(order => {
+        const calculated = order.status === "Running" && order.variableYield
+          ? calculateTokenYield(order) : null;
+        const todayStart = calculated ? (() => {
+          const parts = getDatePartsInTimeZone(TOKEN_YIELD_TIME_ZONE, new Date());
+          return getZonedMidnightUtc(TOKEN_YIELD_TIME_ZONE, parts.year, parts.month, parts.day);
+        })() : null;
+        return ({
         id: order._id,
         userId: order.userId,
         type: "Token Yield",
         planName: order.planName || "",
         coin: order.planName || "",
         amount: order.amount || 0,
-        profit: order.profit || 0,
-        rate: order.rate || 0,
+        profit: calculated ? calculated.profit : (order.profit || 0),
+        accruedProfit: calculated ? calculated.accruedProfit : (order.profit || 0),
+        todayProfit: calculated ? Math.max(0, Math.round((calculated.accruedProfit - calculateTokenYield(order, todayStart).accruedProfit) * 100) / 100) : 0,
+        rate: calculated ? calculated.rate : (order.rate || 0),
+        variableYield: Boolean(order.variableYield),
         days: order.days || 0,
         status: order.status || "Running",
         startTime: order.startTime,
         endTime: order.endTime,
         createdAt: order.createdAt,
         time: order.createdAt
-      }))
+      }); })
     });
   } catch (err) {
     console.log("Load user token yield orders error:", err);
@@ -3880,11 +3956,24 @@ app.get("/api/token-yield/orders", authenticateUser, async (req, res) => {
   }
 });
 
+app.get("/api/token-yield/plans", (req, res) => {
+  const now = new Date();
+  const week = getTokenYieldWeek(now);
+  res.json({ success: true, timeZone: TOKEN_YIELD_TIME_ZONE, nextUpdate: week.end,
+    plans: Object.entries(TOKEN_YIELD_PLANS).map(([planName, plan]) => ({
+      planName, ...plan, rate: getTokenYieldWeeklyRate(planName, now)
+    })) });
+});
+
 app.post("/api/token-yield/start", authenticateUser, async (req, res) => {
 
   try{
 
-    const { planName, amount, days, rate } = req.body;
+    const { planName, amount } = req.body;
+    const plan = Object.prototype.hasOwnProperty.call(TOKEN_YIELD_PLANS, planName) && TOKEN_YIELD_PLANS[planName];
+    if (!plan) return res.status(400).json({ success: false, message: "Invalid yield plan" });
+    const days = plan.days;
+    const rate = getTokenYieldWeeklyRate(planName);
     const user = req.user;
 
     if(!user){
@@ -3901,10 +3990,10 @@ app.post("/api/token-yield/start", authenticateUser, async (req, res) => {
     const asset = Number(user.asset || 0);
     const investAmount = Number(amount || 0);
 
-    if(!investAmount || investAmount <= 0){
+    if(!Number.isFinite(investAmount) || investAmount < plan.minAmount){
       return res.json({
         success:false,
-        message:"Please enter amount"
+        message:`Minimum amount is ${plan.minAmount} USDT`
       });
     }
 
@@ -3921,8 +4010,7 @@ app.post("/api/token-yield/start", authenticateUser, async (req, res) => {
     user.lockedAsset = (user.lockedAsset || 0) + investAmount;
     user.tokenLocked = (user.tokenLocked || 0) + investAmount;
 
-    const profit =
-    investAmount * (Number(rate || 0) / 100);
+    const profit = 0;
 
     const now = new Date();
 
@@ -3937,6 +4025,7 @@ app.post("/api/token-yield/start", authenticateUser, async (req, res) => {
       amount: investAmount,
       days: Number(days || 7),
       rate: Number(rate || 0),
+      variableYield: true,
       profit,
       status: "Running",
       startTime: now,
@@ -4870,7 +4959,12 @@ async function settleExpiredTokenYieldOrders(){
       if(!user) continue;
 
       const amount = Number(order.amount || 0);
-      const profit = Number(order.profit || 0);
+      const calculated = order.variableYield ? calculateTokenYield(order, order.endTime) : null;
+      const profit = calculated ? calculated.profit : Number(order.profit || 0);
+      if (calculated) {
+        order.profit = profit;
+        order.rate = calculated.rate;
+      }
 
       // 修复：正确结算
       user.lockedAsset = Math.max(0, (user.lockedAsset || 0) - amount);
@@ -4893,10 +4987,6 @@ async function settleExpiredTokenYieldOrders(){
 
       order.status = "Completed";
       order.completedAt = now;
-      if (!Array.isArray(order.subTrades) || order.subTrades.length === 0) {
-        order.subTrades = generateSubTrades(order.profitRate || order.finalRate || 0, order.strategy, order.clientTimeZone, order.startTime || order.createdAt);
-      }
-
       await user.save();
       await order.save();
     }
